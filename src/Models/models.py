@@ -154,6 +154,8 @@ class PedidoVendaItem(Base):
 class PedidoCompra(Base):
     __tablename__ = "pedido_compras"
     id = Column(Integer, primary_key=True, autoincrement=True)
+    fornecedor_id = Column(Integer, ForeignKey("entidade.id"), nullable=True)
+    numero_nf = Column(String(50), nullable=True)
     preco_total = Column(Numeric(10, 2))
     data_emissao = Column(Date)
     status = Column(String(20))
@@ -163,6 +165,8 @@ class PedidoCompraItem(Base):
     __tablename__ = "pedido_compras_itens"
     id = Column(Integer, primary_key=True, autoincrement=True)
     pedido_id = Column(Integer, ForeignKey("pedido_compras.id"))
+    item_id = Column(Integer, ForeignKey("itens.id"), nullable=True)
+    produto = Column(String(100))
     quantidade = Column(Integer)
     preco_unitario = Column(Numeric(10, 2))
     preco_total = Column(Numeric(10, 2))

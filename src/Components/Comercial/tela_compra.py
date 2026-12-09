@@ -245,8 +245,11 @@ class TelaCompra(QWidget):
         try:
             # 1. PEDIDO DE COMPRA
             pedido = PedidoCompra(
+                fornecedor_id=fornecedor_id,
+                numero_nf=self.input_nf.text().strip() or None,
                 preco_total=self.total_compra_float,
-                data_emissao=data_hj
+                data_emissao=data_hj,
+                status="F"
             )
             self.sessao.add(pedido)
             self.sessao.flush()
@@ -255,6 +258,8 @@ class TelaCompra(QWidget):
             for item in self.itens_compra:
                 item_pedido = PedidoCompraItem(
                     pedido_id=pedido.id,
+                    item_id=item['id'],
+                    produto=item['nome'],
                     quantidade=item['quantidade'],
                     preco_unitario=item['preco_unitario'],
                     preco_total=item['subtotal']

@@ -15,16 +15,16 @@ from src.Models.database import criar_tabelas, nova_sessao
 from src.Components.Comercial.tela_venda import TelaVenda
 from src.Components.Comercial.tela_compra import TelaCompra
 from src.Views.historico_vendas_view import HistoricoVendasWidget
-from seed_dados_exemplo import popular
+from seed_dados_exemplo import obter_usuario_demo, popular
 
 
 class JanelaComercial(QMainWindow):
-    def __init__(self, sessao):
+    def __init__(self, sessao, usuario=None):
         super().__init__()
         self.setWindowTitle("SGCFE — Módulo Comercial")
         self.resize(1100, 720)
 
-        self.tela_venda = TelaVenda(sessao=sessao)
+        self.tela_venda = TelaVenda(sessao=sessao, usuario_atual=usuario)
         self.tela_compra = TelaCompra(sessao=sessao)
         self.historico = HistoricoVendasWidget(sessao)
 
@@ -47,8 +47,9 @@ if __name__ == "__main__":
     criar_tabelas()
     sessao = nova_sessao()
     popular(sessao)  # só insere dados de exemplo se o banco estiver vazio
+    vendedor = obter_usuario_demo(sessao)  # "usuário logado" usado como vendedor nas vendas
 
     app = QApplication(sys.argv)
-    janela = JanelaComercial(sessao)
+    janela = JanelaComercial(sessao, vendedor)
     janela.show()
     sys.exit(app.exec())

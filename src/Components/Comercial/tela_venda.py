@@ -10,6 +10,8 @@ from PyQt6.QtCore import Qt, QDate
 from sqlalchemy import select, or_ # ADICIONADO "or_" AQUI
 from datetime import date, datetime
 
+from src.Utils.validacoes_comercial import ValidadorComercial
+
 # Modelos do Banco de Dados
 from src.Models.models import (
     Item, PedidoVenda, PedidoVendaItem, Entidade, 
@@ -17,10 +19,12 @@ from src.Models.models import (
 )
 
 class TelaVenda(QWidget):
-    def __init__(self, sessao=None, sistema=None, parent=None):
+    def __init__(self, sessao=None, sistema=None, parent=None, usuario_atual=None):
         super().__init__(parent)
         self.sessao = sessao
         self.sistema = sistema
+        # Usuário logado (vendedor). Pode vir direto no construtor ou de `sistema.usuario_atual`.
+        self.usuario_atual = usuario_atual
         
         # Lista para guardar os itens antes de salvar
         self.itens_venda = [] 
@@ -261,6 +265,9 @@ class TelaVenda(QWidget):
             QMessageBox.warning(self, "Aviso", "Selecione um cliente.")
             return
 
+        if not self.validar_estoque_da_venda():
+            return
+
         total_final = sum(i['subtotal'] for i in self.itens_venda)
         data_hj = self.data_emissao.date().toPyDate()
 
@@ -270,11 +277,12 @@ class TelaVenda(QWidget):
                 cliente_id=cliente_id,
                 preco_total=total_final,  
                 data_emissao=data_hj,
-                status="FINALIZADO"
+                status="F"  # mesmo código usado pelo histórico e pelos filtros (F/P/C)
             )
-            
-            if self.sistema and hasattr(self.sistema, 'usuario_atual') and self.sistema.usuario_atual:
-                pedido.vendedor_id = self.sistema.usuario_atual.id
+
+            vendedor = self.usuario_atual or getattr(self.sistema, 'usuario_atual', None)
+            if vendedor:
+                pedido.vendedor_id = vendedor.id
 
             self.sessao.add(pedido)
             self.sessao.flush() 
@@ -338,6 +346,35 @@ class TelaVenda(QWidget):
             self.sessao.rollback()
             QMessageBox.critical(self, "Erro", f"Erro no banco de dados: {e}")
             print(f"Erro detalhado: {e}")
+
+    def validar_estoque_da_venda(self):
+        """Valida o estoque com o ValidadorComercial antes de gravar a venda.
+
+        - Estoque insuficiente: bloqueia a venda.
+        - Venda que deixa o estoque abaixo do mínimo: apenas alerta e pede confirmação.
+        """
+        # O mesmo produto pode aparecer em mais de uma linha: soma as quantidades.
+        por_produto = {}
+        for i in self.itens_venda:
+            por_produto[i['id']] = por_produto.get(i['id'], 0) + i['quantidade']
+        itens = [{'produto_id': pid, 'quantidade': qtd} for pid, qtd in por_produto.items()]
+
+        validador = ValidadorComercial(self.sessao)
+        ok = validador.validar_estoque(itens)
+
+        if not ok:
+            QMessageBox.warning(self, "Estoque insuficiente", "\n\n".join(validador.obter_erros()))
+            return False
+
+        if validador.tem_erros():  # alertas (ex.: abaixo do estoque mínimo)
+            resposta = QMessageBox.question(
+                self, "Atenção",
+                "\n\n".join(validador.obter_erros()) + "\n\nDeseja finalizar a venda mesmo assim?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            return resposta == QMessageBox.StandardButton.Yes
+        return True
 
     def limpar_tela(self):
         self.itens_venda = []
