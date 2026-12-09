@@ -137,7 +137,7 @@ class HistoricoVendasWidget(QWidget):
         self.btn_detalhes.clicked.connect(self.ver_detalhes_venda)
         self.btn_detalhes.setEnabled(False)
         
-        self.btn_imprimir = QPushButton("🖨️ Imprimir Relatório")
+        self.btn_imprimir = QPushButton("📄 Exportar Relatório (PDF)")
         self.btn_imprimir.setStyleSheet("""
             QPushButton {
                 background-color: #28a745;
@@ -279,10 +279,18 @@ class HistoricoVendasWidget(QWidget):
                 PedidoVendaItem.produto.ilike(f"%{busca}%")
             ).distinct()
             
+            clientes = select(Entidade.id).where(
+                or_(
+                    Entidade.razao_social.ilike(f"%{busca}%"),
+                    Entidade.nome_fantasia.ilike(f"%{busca}%")
+                )
+            )
+
             query = query.where(
                 or_(
                     PedidoVenda.id.cast(String).ilike(f"%{busca}%"),
-                    PedidoVenda.id.in_(subquery)
+                    PedidoVenda.id.in_(subquery),
+                    PedidoVenda.cliente_id.in_(clientes)
                 )
             )
 
@@ -294,7 +302,11 @@ class HistoricoVendasWidget(QWidget):
             query = query.where(PedidoVenda.data_emissao <= self.filtros_atuais['data_fim'])
         
         if self.filtros_atuais.get('status'):
-            query = query.where(PedidoVenda.status == self.filtros_atuais['status'])
+            status = self.filtros_atuais['status']
+            if status == 'F':  # inclui o valor antigo "FINALIZADO"
+                query = query.where(PedidoVenda.status.in_(['F', 'FINALIZADO']))
+            else:
+                query = query.where(PedidoVenda.status == status)
         
         if self.filtros_atuais.get('valor_min'):
             query = query.where(PedidoVenda.preco_total >= self.filtros_atuais['valor_min'])
@@ -322,6 +334,8 @@ class HistoricoVendasWidget(QWidget):
             "Nº Pedido", "Data", "Cliente", "Produtos", "Quantidade", "Total (R$)", "Status"
         ])
         
+        nomes_clientes = self.carregar_nomes_clientes(vendas)
+
         for row, venda in enumerate(vendas):
             # Obter itens da venda
             itens_query = select(PedidoVendaItem).where(PedidoVendaItem.pedido_id == venda.id)
@@ -333,7 +347,7 @@ class HistoricoVendasWidget(QWidget):
             
             model.setItem(row, 0, QStandardItem(str(venda.id)))
             model.setItem(row, 1, QStandardItem(venda.data_emissao.strftime("%d/%m/%Y") if venda.data_emissao else ""))
-            model.setItem(row, 2, QStandardItem(str(venda.cliente_id or "Cliente Balcão")))
+            model.setItem(row, 2, QStandardItem(self.nome_cliente(venda.cliente_id, nomes_clientes)))
             model.setItem(row, 3, QStandardItem(produtos[:50] + "..." if len(produtos) > 50 else produtos))
             model.setItem(row, 4, QStandardItem(str(quantidade_total)))
             model.setItem(row, 5, QStandardItem(f"{venda.preco_total or 0:,.2f}".replace(',', 'X').replace('.', ',').replace('X', '.')))
@@ -346,10 +360,26 @@ class HistoricoVendasWidget(QWidget):
     def obter_status_texto(self, status):
         status_map = {
             'F': '✅ Finalizada',
+            'FINALIZADO': '✅ Finalizada',  # vendas gravadas pela versão anterior
             'C': '❌ Cancelada',
             'P': '⏳ Pendente'
         }
         return status_map.get(status, status or '⏳ Pendente')
+
+    def carregar_nomes_clientes(self, vendas):
+        """Busca, de uma vez, o nome de todos os clientes das vendas informadas."""
+        ids = {v.cliente_id for v in vendas if v.cliente_id}
+        if not ids:
+            return {}
+        linhas = self.sessao.execute(
+            select(Entidade.id, Entidade.nome_fantasia, Entidade.razao_social).where(Entidade.id.in_(ids))
+        ).all()
+        return {i: (fantasia or razao or f"Cliente #{i}") for i, fantasia, razao in linhas}
+
+    def nome_cliente(self, cliente_id, nomes):
+        if not cliente_id:
+            return "Cliente Balcão"
+        return nomes.get(cliente_id, f"Cliente #{cliente_id}")
 
     def on_selecao_mudou(self):
         selecionado = self.tabela_vendas.selectionModel().hasSelection()
@@ -390,7 +420,7 @@ class HistoricoVendasWidget(QWidget):
         info_group = QGroupBox("Informações do Pedido")
         info_layout = QFormLayout(info_group)
         
-        info_layout.addRow("Cliente:", QLabel(str(pedido.cliente_id or "Cliente Balcão")))
+        info_layout.addRow("Cliente:", QLabel(self.nome_cliente(pedido.cliente_id, self.carregar_nomes_clientes([pedido]))))
         info_layout.addRow("Status:", QLabel(self.obter_status_texto(pedido.status)))
         info_layout.addRow("Valor Total:", QLabel(f"R$ {pedido.preco_total or 0:,.2f}".replace(',', 'X').replace('.', ',').replace('X', '.')))
         
@@ -429,7 +459,67 @@ class HistoricoVendasWidget(QWidget):
         dialog.exec()
 
     def imprimir_relatorio(self):
-        QMessageBox.information(self, "Relatório", "Funcionalidade de impressão será implementada em breve.")
+        """Gera um PDF com as vendas exibidas (respeitando busca e filtros) e os totais."""
+        from html import escape
+        from PyQt6.QtGui import QPageSize, QPdfWriter, QTextDocument
+        from PyQt6.QtWidgets import QFileDialog
+
+        def moeda(v):
+            return f"R$ {v or 0:,.2f}".replace(',', 'X').replace('.', ',').replace('X', '.')
+
+        try:
+            query = self.aplicar_filtros(select(PedidoVenda).order_by(PedidoVenda.data_emissao.desc()))
+            vendas = self.sessao.execute(query).scalars().all()
+            if not vendas:
+                QMessageBox.information(self, "Relatório", "Não há vendas para gerar o relatório.")
+                return
+
+            caminho, _ = QFileDialog.getSaveFileName(
+                self, "Salvar relatório de vendas", "relatorio_vendas.pdf", "PDF (*.pdf)"
+            )
+            if not caminho:
+                return
+            if not caminho.lower().endswith(".pdf"):
+                caminho += ".pdf"
+
+            nomes = self.carregar_nomes_clientes(vendas)
+            linhas = []
+            for v in vendas:
+                itens = self.sessao.execute(
+                    select(PedidoVendaItem).where(PedidoVendaItem.pedido_id == v.id)
+                ).scalars().all()
+                produtos = ", ".join(i.produto for i in itens if i.produto)
+                qtd = sum(i.quantidade or 0 for i in itens)
+                linhas.append(
+                    "<tr>"
+                    f"<td>{v.id}</td>"
+                    f"<td>{v.data_emissao.strftime('%d/%m/%Y') if v.data_emissao else ''}</td>"
+                    f"<td>{escape(self.nome_cliente(v.cliente_id, nomes))}</td>"
+                    f"<td>{escape(produtos)}</td>"
+                    f"<td align='right'>{qtd}</td>"
+                    f"<td align='right'>{moeda(v.preco_total)}</td>"
+                    f"<td>{escape(self.obter_status_texto(v.status))}</td>"
+                    "</tr>"
+                )
+            total = sum(float(v.preco_total or 0) for v in vendas)
+            html = (
+                "<h2>Relatório de Vendas</h2>"
+                f"<p>Gerado em {datetime.now().strftime('%d/%m/%Y %H:%M')} &mdash; "
+                f"{len(vendas)} venda(s) &mdash; Valor total: <b>{moeda(total)}</b></p>"
+                "<table border='1' cellspacing='0' cellpadding='4' width='100%'>"
+                "<tr bgcolor='#e9ecef'><th>Nº</th><th>Data</th><th>Cliente</th><th>Produtos</th>"
+                "<th>Qtd</th><th>Total</th><th>Status</th></tr>"
+                + "".join(linhas) + "</table>"
+            )
+
+            documento = QTextDocument()
+            documento.setHtml(html)
+            escritor = QPdfWriter(caminho)
+            escritor.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+            documento.print(escritor)
+            QMessageBox.information(self, "Relatório", f"Relatório salvo em:\n{caminho}")
+        except Exception as e:
+            QMessageBox.critical(self, "Erro", f"Erro ao gerar o relatório: {e}")
 
     def load_data(self):
         """Método para compatibilidade com o sistema principal"""

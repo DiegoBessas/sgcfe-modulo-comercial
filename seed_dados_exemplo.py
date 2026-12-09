@@ -4,8 +4,30 @@ demonstrar o módulo Comercial. É idempotente: só insere se o banco estiver va
 
 Uso:  python3 seed_dados_exemplo.py
 """
+import hashlib
+import secrets
+
 from src.Models.database import criar_tabelas, nova_sessao
-from src.Models.models import Entidade, Item, TipoPessoaEnum
+from src.Models.models import CargoPerfilEnum, Entidade, Item, Perfil, TipoPessoaEnum, Usuario
+
+
+def obter_usuario_demo(sessao):
+    """Retorna o vendedor de demonstração, criando-o se ainda não existir.
+
+    É usado para preencher `vendedor_id` nas vendas. A senha é aleatória e descartada
+    (ninguém faz login neste projeto) e é guardada com hash PBKDF2 + salt, nunca em texto puro.
+    """
+    usuario = sessao.query(Usuario).filter_by(login="vendedor.demo").first()
+    if usuario:
+        return usuario
+    perfil = sessao.query(Perfil).filter_by(cargo=CargoPerfilEnum.VENDAS).first() or Perfil(cargo=CargoPerfilEnum.VENDAS)
+    sal = secrets.token_bytes(16)
+    derivada = hashlib.pbkdf2_hmac("sha256", secrets.token_bytes(16), sal, 100_000)
+    usuario = Usuario(nome="Vendedor Demo", login="vendedor.demo", perfil=perfil,
+                      senha_hash=f"pbkdf2_sha256$100000${sal.hex()}${derivada.hex()}")
+    sessao.add(usuario)
+    sessao.commit()
+    return usuario
 
 
 def popular(sessao) -> bool:
@@ -43,3 +65,4 @@ if __name__ == "__main__":
     criar_tabelas()
     s = nova_sessao()
     print("Dados de exemplo inseridos." if popular(s) else "Banco já possui dados; nada a fazer.")
+    obter_usuario_demo(s)

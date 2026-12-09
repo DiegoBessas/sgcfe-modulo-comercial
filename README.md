@@ -20,9 +20,9 @@ Este repositório reúne a parte do sistema pela qual o **meu grupo (três pesso
 
 ## O que o módulo faz
 
-- **Venda (PDV):** escolha do cliente e da data; inclusão de produtos com preenchimento automático do preço de venda; tabela de itens com remoção; total em tempo real; forma de pagamento (dinheiro, Pix, cartão de crédito ou débito, boleto ou prazo); finalização da venda.
-- **Compra (entrada de nota fiscal):** escolha do fornecedor, número da NF e data; inclusão de itens com custo unitário; total; finalização da compra.
-- **Histórico de vendas:** listagem com indicadores (total de vendas, valor total, vendas do dia), busca por número do pedido ou por produto, filtros avançados (período, status e faixa de valor) e detalhamento do pedido com seus itens.
+- **Venda (PDV):** escolha do cliente e da data; inclusão de produtos com preenchimento automático do preço de venda; tabela de itens com remoção; total em tempo real; forma de pagamento (dinheiro, Pix, cartão de crédito ou débito, boleto ou prazo); **validação de estoque** antes de finalizar; registro do vendedor.
+- **Compra (entrada de nota fiscal):** escolha do fornecedor, número da NF e data; inclusão de itens com custo unitário; total; finalização da compra (o pedido guarda fornecedor, NF e os produtos comprados).
+- **Histórico de vendas:** listagem com indicadores (total de vendas, valor total, vendas do dia), busca por número do pedido, produto ou **nome do cliente**, filtros avançados (período, status e faixa de valor), detalhamento do pedido com seus itens e **exportação do relatório em PDF**.
 - **Validações comerciais:** classe `ValidadorComercial` com regras de cliente, vendedor, limite de crédito, preço mínimo, validade de produtos, estoque e dados obrigatórios.
 
 ### Integração com estoque e financeiro
@@ -31,8 +31,8 @@ O ponto central do módulo é que cada operação dispara efeitos nos outros mó
 
 | Operação | Pedido | Estoque | Financeiro |
 |---|---|---|---|
-| **Venda finalizada** | grava `pedido_vendas` e `pedido_vendas_itens` | **baixa** o estoque e registra movimentação de **saída** | gera lançamento a **receber** — *paga* (dinheiro, Pix, débito) ou *aberta* (demais formas) |
-| **Compra registrada** | grava `pedido_compras` e `pedido_compras_itens` | **soma** ao estoque, atualiza o **custo unitário** e registra movimentação de **entrada** | gera conta a **pagar** (*aberta*) |
+| **Venda finalizada** | valida o estoque; grava `pedido_vendas` (com o vendedor) e `pedido_vendas_itens` | **baixa** o estoque e registra movimentação de **saída** | gera lançamento a **receber** — *paga* (dinheiro, Pix, débito) ou *aberta* (demais formas) |
+| **Compra registrada** | grava `pedido_compras` (com fornecedor e NF) e `pedido_compras_itens` (com o produto) | **soma** ao estoque, atualiza o **custo unitário** e registra movimentação de **entrada** | gera conta a **pagar** (*aberta*) |
 
 ## Estrutura
 
@@ -78,7 +78,7 @@ pip install -r requirements.txt
 python3 main.py
 ```
 
-Na primeira execução, o programa cria o banco SQLite local (`comercial.db`) e o popula com dados de exemplo (5 pessoas e 6 produtos), então já é possível registrar vendas e compras e ver o histórico.
+Na primeira execução, o programa cria o banco SQLite local (`comercial.db`) e o popula com dados de exemplo (5 pessoas e 6 produtos), além de um vendedor de demonstração, então já é possível registrar vendas e compras e ver o histórico.
 
 **Usando PostgreSQL (opcional).** Defina a variável de ambiente `DATABASE_URL` (veja `.env.example`) e instale o driver: `pip install psycopg2-binary`. Nenhuma credencial é guardada no código.
 
@@ -90,11 +90,16 @@ O módulo foi executado de ponta a ponta em modo gráfico *offscreen*, com banco
 - **Venda:** duas vendas (R$ 299,50 em Pix e R$ 99,50 em boleto) baixaram o estoque corretamente (mochila 12 → 10; caderno 25 → 17), geraram 3 movimentações de saída e lançamentos financeiros *pago* e *aberto*.
 - **Compra:** a compra de 10 unidades elevou o estoque (10 → 20), atualizou o custo para R$ 50,00 e gerou a conta a pagar.
 - **Histórico:** vendas listadas e indicadores calculados; buscas por produto (`Mochila` → 1 pedido; `Caderno` → 2) e por número do pedido funcionam; o detalhamento do pedido abre com os dados e os itens corretos.
-- **Validações:** `validar_estoque` bloqueia a quantidade acima do disponível e avisa quando a venda deixa o estoque abaixo do mínimo.
+- **Validações (na tela de venda):** quantidade acima do estoque bloqueia a venda (estoque e pedidos intactos); venda abaixo do mínimo pede confirmação (respondendo "Não" nada é gravado; "Sim" grava); mesmo produto em duas linhas é somado.
+- **Vendedor e status:** a venda gravada fica com `vendedor_id` preenchido e status `F`, exibido como "Finalizada" no histórico e encontrado pelo filtro de status.
+- **Compra:** o pedido guarda fornecedor, NF, status e os produtos dos itens.
+- **Histórico:** o nome do cliente aparece na tabela; a busca por nome (`Loja Central`, `loja cen`) retorna as vendas do cliente e `zzz` retorna nenhuma; vendas antigas com `"FINALIZADO"` continuam aparecendo.
+- **Relatório em PDF:** gerado com o diálogo de salvar (testado com o diálogo simulado), contendo cliente, produtos, quantidade, total e status.
+- **Banco antigo:** um `comercial.db` criado pela versão anterior foi aberto pela nova e recebeu as colunas novas sem perder a venda existente.
 
 ## Diferenças em relação ao repositório original
 
-O código das telas, do histórico e das validações é uma **cópia fiel** do original, exceto pelos pontos abaixo.
+O código das telas, do histórico e das validações parte do original; o que foi alterado está listado nesta seção e na seguinte ("Correções aplicadas").
 
 | Alteração | Motivo |
 |---|---|
@@ -103,16 +108,26 @@ O código das telas, do histórico e das validações é uma **cópia fiel** do 
 | `historico_vendas_view.py`: adicionado `String` ao `import` do SQLAlchemy | No original, esse import faltava e **qualquer busca digitada no histórico falhava** (`name 'String' is not defined`). |
 | Não incluídos: `comercial.py` e o arquivo `comercial` (sem extensão) | Continham classes vazias (`PedidosCompra`, `PedidosVenda`, marcadas "implementar depois") e uma cópia do diálogo de cadastro de produtos, que pertence a outro módulo. |
 
-## Limitações conhecidas
+## Correções aplicadas
 
-Identificadas ao testar o módulo; mantidas como no original para preservar o trabalho entregue:
+A primeira versão deste repositório manteve o código **como no original** e documentava seis limitações encontradas nos testes. Elas foram corrigidas em um commit à parte, para que a diferença fique visível no histórico (`git diff` entre os dois commits):
 
-1. **Venda sem validação de estoque:** é possível vender mais do que há (o saldo fica negativo — testado: vender 10 com 2 em estoque resultou em -8). O `ValidadorComercial.validar_estoque` já existe, mas não é chamado pela tela de venda.
-2. **Vendedor não registrado:** `pedido_vendas.vendedor_id` fica vazio, pois a tela de venda não recebe o usuário logado.
-3. **Status inconsistente:** a venda é gravada com `"FINALIZADO"`, enquanto o histórico e seus filtros usam `F`, `P` e `C`. Por isso o filtro "Finalizada" não retorna nenhuma venda e a coluna de status mostra o texto cru.
-4. **Cliente no histórico:** a coluna "Cliente" mostra o ID, não o nome, e a busca não procura por cliente (apesar do texto do campo sugerir).
-5. **Itens de compra:** `pedido_compras_itens` não guarda qual produto foi comprado, e `pedido_compras` não guarda o fornecedor (ele aparece apenas no lançamento financeiro).
-6. **Funcionalidades pendentes:** o botão "Imprimir Relatório" é apenas um aviso ("será implementada em breve").
+| # | Limitação encontrada | Correção |
+|---|---|---|
+| 1 | Venda sem validação de estoque (era possível vender 10 com 2 em estoque e o saldo ficava em -8). | `TelaVenda` agora chama `ValidadorComercial.validar_estoque` antes de gravar. Estoque insuficiente **bloqueia** a venda; venda que deixa o produto abaixo do estoque mínimo **avisa e pede confirmação**. Se o mesmo produto aparece em mais de uma linha, as quantidades são somadas na validação. |
+| 2 | `vendedor_id` ficava vazio. | `TelaVenda` aceita `usuario_atual` (ou usa `sistema.usuario_atual`, como no original). O `main.py` passa um vendedor de demonstração, criado pelo *seed* com senha aleatória guardada como hash PBKDF2 com *salt*. |
+| 3 | Venda gravada como `"FINALIZADO"`, mas o histórico usa `F`/`P`/`C` (filtro "Finalizada" vazio e texto cru). | A venda passa a ser gravada com `F`. Para não perder dados antigos, o histórico e o filtro também reconhecem `"FINALIZADO"`. |
+| 4 | Histórico mostrava o ID do cliente e a busca ignorava clientes. | Coluna e detalhe mostram o nome (nome fantasia ou razão social); a busca procura também pelo nome do cliente. |
+| 5 | Compra não guardava fornecedor nem produtos dos itens. | Novas colunas: `pedido_compras.fornecedor_id` e `numero_nf`; `pedido_compras_itens.item_id` e `produto`. Compras passam a gravar `status="F"`. |
+| 6 | Botão "Imprimir Relatório" era só um aviso. | Agora é **"Exportar Relatório (PDF)"**: gera um PDF com as vendas exibidas (respeitando busca e filtros) e o valor total. |
+
+**Bancos criados pela versão anterior:** `criar_tabelas()` acrescenta as quatro colunas novas automaticamente (`ALTER TABLE ... ADD COLUMN`) quando elas não existem, então o `comercial.db` antigo continua funcionando; as compras antigas ficam com fornecedor e produtos vazios.
+
+## Limitações restantes
+
+- O módulo roda **isolado**: não há tela de login; o vendedor é fixo (demonstração). Na integração completa, quem fornece o usuário é o sistema principal da turma.
+- O relatório em PDF usa fonte e layout simples (tabela HTML renderizada pelo Qt); não há paginação personalizada nem logotipo.
+- Não há testes automatizados no repositório; a verificação abaixo foi feita por *scripts* manuais.
 
 ## Créditos
 
